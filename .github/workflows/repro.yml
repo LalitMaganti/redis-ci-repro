@@ -8,35 +8,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant:
-        - before
-        - after
-        mode:
-        - untraced
-        - traced
+        variant: [before, after]
+        mode: [untraced, traced]
+        config: [ubuntu-latest, sanitizer-address]
+        exclude:
+        - mode: traced
+          config: sanitizer-address
+    name: ${{ matrix.config }} ${{ matrix.variant }} ${{ matrix.mode }}
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v6
     - name: Runner hardware
       run: nproc; free -g | head -2; lscpu | grep -E 'Model name|Thread|Core|Socket'
-    - name: Build (untraced, timed)
+    - name: make (untraced, timed)
       if: matrix.mode == 'untraced'
-      shell: bash
-      run: '# As ci.yml''s test-ubuntu-latest job.
-
-        if [ "${{ matrix.variant }}" = after ]; then J=-j$(getconf _NPROCESSORS_ONLN); fi
-
-        make $J REDIS_CFLAGS=''-Werror'' BUILD_TLS=yes
-
-        '
-    - uses: LalitMaganti/buildprof@v0.2.8
-      with:
-        artifact-name: redis-${{ matrix.variant }}-${{ matrix.mode }}
-        command: '# As ci.yml''s test-ubuntu-latest job.
-
-          if [ "${{ matrix.variant }}" = after ]; then J=-j$(getconf _NPROCESSORS_ONLN); fi
-
-          make $J REDIS_CFLAGS=''-Werror'' BUILD_TLS=yes
-
-          '
+      run: |
+        if [ "${{ matrix.variant }}" = after ]; then J=-j$(getconf _NPROCESSORS_ONLN); else J=; fi
+        s=$(date +%s.%N)
+        if [ "${{ matrix.config }}" = ubuntu-latest ]; then
+          make $J REDIS_CFLAGS='-Werror' BUILD_TLS=yes          # ci.yml test-ubuntu-latest
+        else
+          make $J SANITIZER=address REDIS_CFLAGS='-Werror -DDEBUG_ASSERTIONS -DREDIS_TEST' BUILD_TLS=module   # ci.yml test-sanitizer-address
+        fi
+        e=$(date +%s.%N)
+        echo "BUILD_SECONDS ${{ matrix.config }} ${{ matrix.variant }} $(echo "$e - $s" | bc)" | tee -a $GITHUB_STEP_SUMMARY
+    - name: smoke test
+      if: matrix.mode == 'untraced'
+      run: ./src/redis-server --version && ./src/redis-server --test-memory 1 >/dev/null 2>&1 || ./src/redis-server --version
+    - uses: LalitMaganti/buildprof@v0.3.0
       if: matrix.mode == 'traced'
+      with:
+        artifact-name: redis-${{ matrix.variant }}
+        command: |
+          if [ "${{ matrix.variant }}" = after ]; then J=-j$(getconf _NPROCESSORS_ONLN); else J=; fi
+          make $J REDIS_CFLAGS='-Werror' BUILD_TLS=yes
